@@ -225,23 +225,21 @@ for (n in c(1025L, 300000L)) {
 expect_true(alls(years %in% rep_len(years, 1e6)))
 expect_false(alls(c(years, 2025.5) %in% rep_len(years, 1e6)))
 
-# %notin% (base's from R 4.6.0, or data.table's): any(x %notin% t) is
-# !all(x %in% t), and all(x %notin% t) is !any(x %in% t). Any other
-# %notin% in scope (hutils attaches one) is called as written.
-if (exists("%notin%", mode = "function")) {
-  notin <- get("%notin%", mode = "function")
-  notin_in_c <- environmentName(environment(notin)) %in% c("base", "data.table")
-  for (px in in_pools) {
-    for (py in in_pools) {
-      x <- draw(px, 30L)
-      y <- draw(py, 2000L)
-      expect_equal(mismatches(x, y, operators = "%notin%", in_c = notin_in_c), 0L)
-      expect_equal(mismatches(y, x, operators = "%notin%", in_c = notin_in_c), 0L)
-    }
+# %notin% is always !(x %in% t): any(x %notin% t) is !all(x %in% t), and
+# all(x %notin% t) is !any(x %in% t). The reference is defined here so the
+# test does not depend on which %notin% is attached.
+`%notin%` <- function(x, table) !(x %in% table)
+for (px in in_pools) {
+  for (py in in_pools) {
+    x <- draw(px, 30L)
+    y <- draw(py, 2000L)
+    expect_equal(mismatches(x, y, operators = "%notin%", in_c = TRUE), 0L)
+    expect_equal(mismatches(y, x, operators = "%notin%", in_c = TRUE), 0L)
   }
-  expect_false(anys(rep_len(years, 1e5) %notin% years))
-  expect_true(anys(c(rep_len(years, 1e5), 1999L) %notin% years))
 }
+expect_false(anys(rep_len(years, 1e5) %notin% years))
+expect_true(anys(c(rep_len(years, 1e5), 1999L) %notin% years))
+rm(`%notin%`)
 
 # %between% -----------------------------------------------------------------
 # data.table semantics: lower <= x <= upper, exactly (an integer x is not
@@ -267,7 +265,7 @@ for (pos in c(5L, 200000L, 300000L)) {
   expect_equal(between_mismatches(x, c(1999, 2025), nThread = nt), 0L)
 }
 
-# Operators other than the real base %in% and data.table %between% -----------
+# %between% with bounds R reads, classes, and masked operators ---------------
 x <- 1:10
 expect_true(anys(x %between% .(9.5, 20)))           # .() is read by %between% itself
 lo <- 3
@@ -275,13 +273,34 @@ expect_false(alls(x %between% .(lo, 10)))
 expect_equal(anys(x %between% list(rep(0, 10), 5)), any(x %between% list(rep(0, 10), 5)))
 expect_error(anys(x %between% c(1, 2, 3)))
 expect_error(anys(c(TRUE, FALSE) %between% c(0, 1)))
+# Operators are read by name: masking one does not change anys() / alls(),
+# whether the C path answers or the operands are left to R.
 masked <- function() {
   `%in%` <- function(x, table) rep(TRUE, length(x))
+  `%notin%` <- function(x, table) rep(FALSE, length(x))
   `%between%` <- function(x, y) rep(FALSE, length(x))
   `>` <- function(e1, e2) rep(TRUE, length(e1))
-  c(anys(1:3 %in% 99L), alls(1:3 %between% c(1, 3)), alls(1:3 > 100L))
+  `==` <- function(e1, e2) rep(FALSE, length(e1))
+  d <- as.Date("2020-01-01") + 0:3
+  c(anys(1:3 %in% 99L), anys(1:3 %notin% 99L), alls(1:3 %between% c(1, 3)),
+    alls(1:3 > 100L), anys(d == as.Date("2020-01-03")),
+    anys(c("a", "b") %notin% "a"), alls(1:3 %between% .(1, 3)))
 }
-expect_equal(masked(), c(TRUE, FALSE, TRUE))
+expect_equal(masked(), c(FALSE, TRUE, TRUE, FALSE, TRUE, TRUE, TRUE))
+# hutils' %notin% caches a hash on its table (fastmatch), which goes stale
+# when the table is updated in place; anys() follows !(x %in% y) regardless.
+if (requireNamespace("hutils", quietly = TRUE)) {
+  stale <- function() {
+    `%notin%` <- hutils::`%notin%`
+    DT <- data.table(y = c(2000L, 2001L, 2002L))
+    y <- DT[["y"]]
+    was <- anys(2005L %notin% y)
+    invisible(suppressWarnings(2005L %notin% y))
+    DT[1L, y := 2005L]
+    c(was, anys(2005L %notin% y), alls(2005L %notin% y), anys(2000L %notin% y))
+  }
+  expect_equal(stale(), c(TRUE, FALSE, FALSE, TRUE))
+}
 d <- as.Date("2020-01-01") + 0:3
 expect_true(anys(d %in% as.Date("2020-01-03")))
 expect_true(alls(factor(c("a", "b")) %in% c("a", "b")))

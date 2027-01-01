@@ -43,7 +43,6 @@ extern SEXP Cands(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern SEXP CAnyCharMatch(SEXP, SEXP, SEXP);
 extern SEXP CanyOutside(SEXP, SEXP, SEXP, SEXP, SEXP);
 extern SEXP Canys(SEXP, SEXP, SEXP, SEXP, SEXP);
-extern SEXP Canys_init(SEXP);
 extern SEXP CBetween(SEXP, SEXP, SEXP, SEXP, SEXP);
 extern SEXP Cbminmax(SEXP, SEXP);
 extern SEXP Cbminmax_has_avx512(void);
@@ -161,7 +160,6 @@ static const R_CallMethodDef CallEntries[] = {
     {"CAnyCharMatch",                 (DL_FUNC) &CAnyCharMatch,                  3},
     {"CanyOutside",                   (DL_FUNC) &CanyOutside,                    5},
     {"Canys",                         (DL_FUNC) &Canys,                          5},
-    {"Canys_init",                    (DL_FUNC) &Canys_init,                     1},
     {"CBetween",                      (DL_FUNC) &CBetween,                       5},
     {"Cbminmax",                      (DL_FUNC) &Cbminmax,                       2},
     {"Cbminmax_has_avx512",           (DL_FUNC) &Cbminmax_has_avx512,            0},

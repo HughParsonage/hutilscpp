@@ -454,44 +454,18 @@ static int aa_op(SEXP f) {
   return 0;
 }
 
-// The functions each operator may be for the C path to stand in for it:
-// element op - 1 is a list of them (base's comparisons and %in%; data.table's
-// %between%; base's or data.table's %notin%). Set by Canys_init() from .onLoad.
-static SEXP aa_refs = NULL;
-
-SEXP Canys_init(SEXP refs) {
-  if (TYPEOF(refs) != VECSXP || xlength(refs) != OP_NI) {
-    error("Internal error(Canys_init): expected a list of length %d.", OP_NI); // # nocov
-  }
-  if (aa_refs != NULL) {
-    R_ReleaseObject(aa_refs); // # nocov
-  }
-  R_PreserveObject(refs);
-  aa_refs = refs;
-  return R_NilValue;
-}
-
-static bool aa_is_ref(int op, SEXP f) {
-  SEXP ok = VECTOR_ELT(aa_refs, op - 1);
-  if (TYPEOF(ok) != VECSXP) {
-    return false; // # nocov
-  }
-  for (R_xlen_t i = 0; i < xlength(ok); ++i) {
-    if (VECTOR_ELT(ok, i) == f) {
-      return true;
-    }
-  }
-  return false;
-}
-
 // sexpr is the unevaluated `x <op> y`. Parsing it and evaluating the operands
 // here, rather than in R, removes most of the fixed cost of a call.
 //
+// The operator is read by name: whatever `%notin%`, `==`, ... are bound to in
+// env, they mean base's comparisons and %in%, !(x %in% y), and data.table's
+// %between%.
+//
 // Returns
 //   TRUE / FALSE / NA   the answer;
-//   NULL                sexpr is not `x <op> y` for an operator handled here
-//                       (or that operator has been masked), or env is not an
-//                       environment: nothing has been evaluated;
+//   NULL                sexpr is not `x <op> y` for an operator handled here,
+//                       or env is not an environment: nothing has been
+//                       evaluated;
 //   list(x, y)          the evaluated operands, which the kernels do not
 //                       handle, for the caller to compare in R.
 SEXP Canys(SEXP sexpr, SEXP env, SEXP All, SEXP NaRm, SEXP nthreads) {
@@ -504,8 +478,7 @@ SEXP Canys(SEXP sexpr, SEXP env, SEXP All, SEXP NaRm, SEXP nthreads) {
   if (nThread == NA_INTEGER || nThread < 1) {
     nThread = 1; // # nocov
   }
-  if (TYPEOF(sexpr) != LANGSXP || length(sexpr) != 3 || !isEnvironment(env) ||
-      aa_refs == NULL) {
+  if (TYPEOF(sexpr) != LANGSXP || length(sexpr) != 3 || !isEnvironment(env)) {
     return R_NilValue;
   }
   const int op = aa_op(CAR(sexpr));
@@ -523,10 +496,7 @@ SEXP Canys(SEXP sexpr, SEXP env, SEXP All, SEXP NaRm, SEXP nthreads) {
       return R_NilValue;
     }
   }
-  // Evaluated in the order R would: the function, then x, then y.
-  if (!aa_is_ref(op, findFun(CAR(sexpr), env))) {
-    return R_NilValue;
-  }
+  // Evaluated in the order R would: x, then y.
   SEXP x = PROTECT(eval(CADR(sexpr), env));
   SEXP y = PROTECT(eval(CADDR(sexpr), env));
   SEXP ans;

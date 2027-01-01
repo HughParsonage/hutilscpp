@@ -23,6 +23,10 @@ alls(
 \item{expr}{An expression of the form \code{x <op> y}, where \code{<op>}
 is one of \code{==}, \code{!=}, \code{>=}, \code{<=}, \code{>}, \code{<},
 \code{\%in\%}, \code{\%notin\%}, or \code{\%between\%}.
+Each operator has a fixed meaning: the comparisons and \code{\%in\%} are
+\code{base}'s, \code{x \%notin\% y} is \code{!(x \%in\% y)}, and
+\code{\%between\%} is \code{data.table}'s. Any other definition of the
+operator, by the user or by an attached package, is not used.
 Any other expression is evaluated and passed to \code{any} or \code{all}.}
 
 \item{na.rm}{\describe{
@@ -39,14 +43,15 @@ a serial scan of the first 65,536 elements has not settled the answer.}
 }}
 }
 \value{
-\code{TRUE}, \code{FALSE}, or \code{NA}: always identical to
-\code{any(expr, na.rm = na.rm)} or \code{all(expr, na.rm = na.rm)},
-including when \code{expr} involves missing values.
+\code{TRUE}, \code{FALSE}, or \code{NA}: the same as
+\code{any(expr, na.rm = na.rm)} or \code{all(expr, na.rm = na.rm)}
+with the operator as described in \code{expr}, including when
+\code{expr} involves missing values.
 }
 \description{
-Equivalent to \code{any(x <op> y)} and \code{all(x <op> y)}
-but without allocating the logical vector \code{x <op> y}, and stopping
-as soon as the answer is known.
+Shorthand for \code{any(x <op> y)} and \code{all(x <op> y)},
+computed without allocating the logical vector \code{x <op> y}, and
+stopping as soon as the answer is known.
 }
 \details{
 The answer is computed in C when \code{x} and \code{y} are logical,
@@ -54,20 +59,16 @@ integer, or double vectors without a class attribute and:
 \itemize{
 \item for the comparison operators, they have the same length or one of
 them has length one;
-\item for \code{x \%in\% y} and \code{x \%notin\% y}, always (the
-operators being \code{base}'s, or \code{data.table}'s
-\code{\%notin\%});
+\item for \code{x \%in\% y} and \code{x \%notin\% y}, always;
 \item for \code{x \%between\% y}, \code{y} is a numeric vector of length
-two and \code{\%between\%} is \code{data.table}'s: so
-\code{lower <= x <= upper}, with a missing bound meaning no bound.
+two: so \code{lower <= x <= upper}, with a missing bound meaning no
+bound.
 }
 
 Otherwise the operands, each evaluated once, are compared by base R:
 for example character, factor, \code{Date}, or \code{integer64}
 vectors, operands of unequal lengths that need recycling, or
-\code{x \%between\% list(lower, upper)} with vector bounds. If an
-operator has been redefined, for example by another package, the whole
-expression is evaluated by R as written.
+\code{x \%between\% list(lower, upper)} with vector bounds.
 
 Comparisons and \code{\%between\%} read \code{x} in blocks of 1024
 elements. Each block is compared branch-free, so the compiler can
