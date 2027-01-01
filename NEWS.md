@@ -2,6 +2,17 @@
 
 ### New features
 
+- `anys(x <op> y)` and `alls(x <op> y)` are `any(x <op> y)` and
+  `all(x <op> y)` without allocating the logical vector, for the six
+  comparison operators, `%in%`, `%notin%`, and data.table's `%between%`.
+  The scan stops as soon as the answer is settled; comparisons are
+  vectorized, and with `nThread > 1` long vectors are split across threads.
+  For `%in%`, the lookup table is built from the shorter side, so
+  `alls(2000:2025 %in% year)` reads a long `year` column only until every
+  year has been seen. Results, including `NA` and `na.rm`, are identical to
+  base R; other types, classed objects (e.g. factors, dates), recycling of
+  unequal lengths, and redefined operators are left to base R, with each
+  operand still evaluated once.
 - `row_id_by_pattern(DT)` assigns every row of a data.frame an integer id
   by the pattern of its cells (zero/nonzero for numeric, logical, and raw
   columns; distinct values for factor and character columns), ranked by
