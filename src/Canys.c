@@ -469,11 +469,17 @@ static int aa_op(SEXP f) {
 //   list(x, y)          the evaluated operands, which the kernels do not
 //                       handle, for the caller to compare in R.
 SEXP Canys(SEXP sexpr, SEXP env, SEXP All, SEXP NaRm, SEXP nthreads) {
-  if (TYPEOF(NaRm) != LGLSXP || xlength(NaRm) != 1 || LOGICAL(NaRm)[0] == NA_LOGICAL) {
-    error("`na.rm` must be TRUE or FALSE.");
+  if (TYPEOF(NaRm) != LGLSXP) {
+    error("`na.rm` was type '%s', but must be one TRUE or FALSE value.", type2char(TYPEOF(NaRm)));
+  }
+  if (xlength(NaRm) != 1) {
+    error("`na.rm` had length %lld, but must be one TRUE or FALSE value.", (long long)xlength(NaRm));
+  }
+  const int na_rm = LOGICAL(NaRm)[0];
+  if (na_rm == NA_LOGICAL) {
+    error("`na.rm` was NA, but must be TRUE or FALSE.");
   }
   const bool all = asLogical(All) == TRUE;
-  const bool na_rm = LOGICAL(NaRm)[0];
   int nThread = asInteger(nthreads);
   if (nThread == NA_INTEGER || nThread < 1) {
     nThread = 1; // # nocov

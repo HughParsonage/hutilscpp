@@ -89,7 +89,8 @@ expect_false(setequal_int(1:100, extent))
 expect_identical(first_not_in(c(-imax, imax, NA_integer_), extent), 3L)
 expect_identical(count_in(c(-imax, imax, NA_integer_), extent), 2L)
 if (.Machine$sizeof.pointer < 8L) {
-  expect_error(setmissing(integer(), extent), "result is too long")
+  expect_error(setmissing(integer(), extent),
+               "`y` required a result of length 4294967295, but the maximum 'integer' result length on this platform is 1073741823")
 }
 if (getRversion() >= "4.0.0" && .Machine$sizeof.pointer >= 8L) {
   long <- (-imax):imax
@@ -216,7 +217,6 @@ expect_false(alls(1L %in% numeric()))
 nt_many <- tryCatch(hutilscpp:::check_omp(6L), error = function(e) 1L)
 expect_true(alls(rep_len(1:26, 262144L) %in% 1:26, nThread = nt_many))
 expect_true(alls((base::`%in%`)(1:3, 1:3)))
-expect_error(alls(1L %in% 1L, na.rm = 1L), "`na.rm` must be TRUE or FALSE")
 
 x <- rep(1:130, each = 4L)
 g <- rep(c(8L, 100000L, NA_integer_, -3L), times = 130L)
@@ -249,29 +249,96 @@ for (i in seq_len(50L)) {
   expect_identical(is_permutation(x), identical(sort(x, na.last = TRUE), seq_along(x)))
 }
 
-for (bad in list(1, TRUE, factor("a"), matrix(1L), array(1L), structure(1L, class = "a"),
-                 NULL, "1", list(1L), structure(1L, extra = TRUE),
-                 structure(c(a = 1L), extra = TRUE), asS4(1L))) {
-  expect_error(setsubset(bad, 1L), "plain integer")
-  expect_error(setcounts(1L, bad), "plain integer")
-  expect_error(setequal_by(1L, bad, 1L), "plain integer")
-  expect_error(is_permutation(bad), "plain integer")
+error_message <- function(expr) {
+  tryCatch({
+    force(expr)
+    NA_character_
+  }, error = conditionMessage)
 }
-expect_error(setcovers_by(1:2, 1L, 1L), "same length")
-expect_error(first_in(setrange(1, 2), 1L), "plain integer")
+
+bad_vectors <- list(
+  list(1, "was type 'double'"),
+  list(TRUE, "was type 'logical'"),
+  list(factor("a"), "had class 'factor'"),
+  list(matrix(1L), "had a `dim` attribute"),
+  list(array(1L), "had a `dim` attribute"),
+  list(structure(1L, class = "custom"), "had class 'custom'"),
+  list(NULL, "was type 'NULL'"),
+  list("1", "was type 'character'"),
+  list(list(1L), "was type 'list'"),
+  list(asS4(1L), "was an S4 object")
+)
+for (case in bad_vectors) {
+  bad <- case[[1L]]
+  observed <- case[[2L]]
+  expect_identical(error_message(setsubset(bad, 1L)),
+                   paste0("`x` ", observed, ", but must be a plain integer vector."))
+  expect_identical(error_message(setcounts(1L, bad)),
+                   paste0("`y` ", observed, ", but must be a plain integer vector or a `setrange()` descriptor."))
+  expect_identical(error_message(setequal_by(1L, bad, 1L)),
+                   paste0("`group` ", observed, ", but must be a plain integer vector."))
+  expect_identical(error_message(is_permutation(bad)),
+                   paste0("`x` ", observed, ", but must be a plain integer vector."))
+}
+for (bad in list(structure(1L, extra = TRUE), structure(c(a = 1L), extra = TRUE))) {
+  expect_identical(error_message(setsubset(bad, 1L)),
+                   "`x` had attribute 'extra', but must be a plain integer vector. Plain integer vectors may only have names.")
+}
+expect_identical(error_message(setcovers_by(1:2, 1L, 1L)),
+                 "`group` had length 1 and `x` had length 2, but they must have the same length.")
+expect_identical(error_message(first_in(setrange(1, 2), 1L)),
+                 "`x` was a `setrange()` descriptor, but must be a plain integer vector.")
+
 descriptor_class <- class(setrange(1L, 2L))
-for (bad in list(structure(NA_integer_, class = descriptor_class),
-                 structure(c(1, 2), class = descriptor_class),
-                 structure(1:2, class = c("subclass", descriptor_class)),
-                 structure(matrix(1:2), class = descriptor_class), asS4(setrange(1L, 2L)),
-                 structure(c(NA_integer_, 2L), class = descriptor_class),
-                 structure(c(1L, NA_integer_), class = descriptor_class))) {
-  expect_error(setsubset(1L, bad), "Invalid setrange descriptor")
+bad_descriptors <- list(
+  list(structure(NA_integer_, class = descriptor_class),
+       "had length 1, but a `setrange()` descriptor must have two endpoints."),
+  list(structure(c(1, 2), class = descriptor_class),
+       "was type 'double', but a `setrange()` descriptor must have integer endpoints."),
+  list(structure(1:2, class = c("subclass", descriptor_class)),
+       "had 2 classes, but must have the single class returned by `setrange()`."),
+  list(structure(matrix(1:2), class = descriptor_class),
+       "had a `dim` attribute, but a `setrange()` descriptor must be a vector without dimensions."),
+  list(asS4(setrange(1L, 2L)), "was an S4 object, but a `setrange()` descriptor must be an S3 integer vector."),
+  list(structure(c(NA_integer_, 2L), class = descriptor_class),
+       "had NA at its first endpoint, but a `setrange()` descriptor must have non-missing endpoints."),
+  list(structure(c(1L, NA_integer_), class = descriptor_class),
+       "had NA at its second endpoint, but a `setrange()` descriptor must have non-missing endpoints."),
+  list(structure(c(NA_integer_, NA_integer_), class = descriptor_class),
+       "had NA at its first endpoint, but a `setrange()` descriptor must have non-missing endpoints.")
+)
+for (case in bad_descriptors) {
+  expect_identical(error_message(setsubset(1L, case[[1L]])), paste("`y`", case[[2L]]))
 }
-for (bad in list(NA, NA_integer_, NaN, Inf, -Inf, 1.2, -2147483648, 2147483648,
-                 TRUE, list(1), "1", factor("a"), matrix(1L), 1:2, integer(), asS4(1L))) {
-  expect_error(setrange(bad, 1L), "single whole number")
-  expect_error(setrange(1L, bad), "single whole number")
-  expect_error(first_duplicate_or_invalid(1L, bad), "single whole number")
+
+bad_scalars <- list(
+  list(NA, "was type 'logical'"), list(NA_integer_, "was NA"), list(NA_real_, "was NA"),
+  list(NaN, "was NaN"), list(Inf, "was Inf"), list(-Inf, "was -Inf"),
+  list(1.2, "was 1.2"), list(-2147483648, "was -2147483648"), list(2147483648, "was 2147483648"),
+  list(TRUE, "was type 'logical'"), list(list(1), "was type 'list'"), list("1", "was type 'character'"),
+  list(1:2, "had length 2"), list(integer(), "had length 0")
+)
+for (case in bad_scalars) {
+  bad <- case[[1L]]
+  observed <- case[[2L]]
+  range_requirement <- ", but must be a single whole number from -2147483647 through 2147483647."
+  expect_identical(error_message(setrange(bad, 1L)), paste0("`from` ", observed, range_requirement))
+  expect_identical(error_message(setrange(1L, bad)), paste0("`to` ", observed, range_requirement))
+  expect_identical(error_message(first_duplicate_or_invalid(1L, bad)),
+                   paste0("`k` ", observed, ", but must be a single whole number from 0 through 2147483647."))
 }
-expect_error(first_duplicate_or_invalid(1L, -1), "single whole number")
+expect_identical(error_message(setrange(factor("a"), 1L)),
+                 "`from` had class 'factor', but must be one unclassed numeric value without dimensions.")
+expect_identical(error_message(setrange(1L, matrix(1L))),
+                 "`to` had a `dim` attribute, but must be one unclassed numeric value without dimensions.")
+expect_identical(error_message(first_duplicate_or_invalid(1L, asS4(1L))),
+                 "`k` was an S4 object, but must be one unclassed numeric value without dimensions.")
+expect_identical(error_message(first_duplicate_or_invalid(1L, -1)),
+                 "`k` was -1, but must be a single whole number from 0 through 2147483647.")
+
+expect_identical(error_message(alls(1L %in% 1L, na.rm = 1L)),
+                 "`na.rm` was type 'integer', but must be one TRUE or FALSE value.")
+expect_identical(error_message(alls(1L %in% 1L, na.rm = c(TRUE, FALSE))),
+                 "`na.rm` had length 2, but must be one TRUE or FALSE value.")
+expect_identical(error_message(anys(1L %in% 1L, na.rm = NA)),
+                 "`na.rm` was NA, but must be TRUE or FALSE.")

@@ -41,6 +41,7 @@ typedef struct {
   double first;          // a member other than NA and NaN
   R_xlen_t need;         // distinct members
   R_xlen_t found;        // distinct members seen
+  const char * label;
 } aa_set;
 
 static inline uint64_t aa_dbits(double v) {
@@ -87,7 +88,7 @@ static inline unsigned char * aa_hfind(aa_set * s, uint64_t key) {
 static void aa_hinit(aa_set * s, int bits) {
   const uint64_t m = (uint64_t)1 << bits;
   if (m > SIZE_MAX / sizeof(uint64_t) || m > R_XLEN_T_MAX / sizeof(uint64_t)) {
-    error("Numeric membership workspace is too large."); // # nocov
+    aa_workspace_error(s->label, m, sizeof(uint64_t)); // # nocov
   }
   s->mask = m - 1;
   s->shift = 64 - bits;
@@ -176,14 +177,16 @@ typedef struct {
   const int * vi;
   const double * vd;
   R_xlen_t n;
+  const char * label;
   int buf[AA_NUM_REGION];
 } aa_num_input;
 
-static void aa_num_open(aa_num_input * in, SEXP v) {
-  in->v = v;
-  in->vi = aa_int_like(v) ? aa_int_ptr(v) : NULL;
-  in->vd = aa_int_like(v) ? NULL : REAL(v);
-  in->n = xlength(v);
+static void aa_num_open(aa_num_input * in, aa_operand v) {
+  in->v = v.value;
+  in->vi = aa_int_like(v.value) ? aa_int_ptr(v.value) : NULL;
+  in->vd = aa_int_like(v.value) ? NULL : REAL(v.value);
+  in->n = xlength(v.value);
+  in->label = v.label;
 }
 
 static R_xlen_t aa_num_region(aa_num_input * in, R_xlen_t at,
@@ -196,7 +199,7 @@ static R_xlen_t aa_num_region(aa_num_input * in, R_xlen_t at,
   *vd = in->vd ? in->vd + at : NULL;
   if (resident) return n;
   *vi = in->buf;
-  return aa_int_region(in->v, at, n, in->buf);
+  return aa_int_region(in->v, at, n, in->buf, in->label);
 }
 
 static inline double aa_num_value(const int * vi, const double * vd, R_xlen_t i) {
@@ -204,8 +207,9 @@ static inline double aa_num_value(const int * vi, const double * vd, R_xlen_t i)
   return vd[i];
 }
 
-static void aa_set_build(aa_set * s, SEXP v) {
+static void aa_set_build(aa_set * s, aa_operand v) {
   memset(s, 0, sizeof *s);
+  s->label = v.label;
   aa_num_input in;
   aa_num_open(&in, v);
 
@@ -243,7 +247,7 @@ static void aa_set_build(aa_set * s, SEXP v) {
     s->lo_d = mn;
     s->hi_d = mx;
     if (s->span > SIZE_MAX || s->span > R_XLEN_T_MAX) {
-      error("Numeric membership workspace is too large."); // # nocov
+      aa_workspace_error(s->label, s->span, sizeof(*s->state)); // # nocov
     }
     s->state = (unsigned char *)R_alloc((size_t)s->span, sizeof(*s->state));
     memset(s->state, 0, (size_t)s->span);
@@ -374,7 +378,7 @@ static inline bool aa_in_supported(SEXP x) {
   return (TYPEOF(x) == REALSXP || aa_int_like(x)) && !isObject(x);
 }
 
-static int aa_numeric_scan(SEXP x, aa_set * s, bool seen, bool want, int nThread) {
+static int aa_numeric_scan(aa_operand x, aa_set * s, bool seen, bool want, int nThread) {
   aa_num_input in;
   aa_num_open(&in, x);
   const aa_scan_fn scan = seen ? aa_scan_seen : aa_scan_member;
@@ -388,8 +392,8 @@ static int aa_numeric_scan(SEXP x, aa_set * s, bool seen, bool want, int nThread
   return 0;
 }
 
-static bool aa_numeric_relation(SEXP x, SEXP table, bool all, int nThread) {
-  const R_xlen_t nx = xlength(x), nt = xlength(table);
+static bool aa_numeric_relation(aa_operand x, aa_operand table, bool all, int nThread) {
+  const R_xlen_t nx = xlength(x.value), nt = xlength(table.value);
   if (nx == 0) {
     return all;
   }
@@ -398,14 +402,14 @@ static bool aa_numeric_relation(SEXP x, SEXP table, bool all, int nThread) {
   }
   const bool seen = all && nx < nt;
   const bool set_from_x = all ? seen : nx <= nt;
-  SEXP sv = set_from_x ? x : table;
-  SEXP scanned = set_from_x ? table : x;
+  const aa_operand sv = set_from_x ? x : table;
+  const aa_operand scanned = set_from_x ? table : x;
 
   aa_set s;
   aa_set_build(&s, sv);
 
   if (seen) {
-    if (aa_int_like(scanned) && (s.nan || !s.all_int)) {
+    if (aa_int_like(scanned.value) && (s.nan || !s.all_int)) {
       return false; // x has a value no integer can match
     }
     const int flags = aa_numeric_scan(scanned, &s, true, false, nThread);
@@ -417,11 +421,11 @@ static bool aa_numeric_relation(SEXP x, SEXP table, bool all, int nThread) {
   // or equality test, which the vectorised comparison kernel does; it flags
   // missing elements as NA, which here are simply not members.
   int flags;
-  if (aa_int_like(scanned) && s.direct && s.contiguous && !s.na && aa_int_ptr(scanned)) {
+  if (aa_int_like(scanned.value) && s.direct && s.contiguous && !s.na && aa_int_ptr(scanned.value)) {
     const int b = (int)((int64_t)s.lo + (int64_t)s.span - 1);
-    flags = aa_scalar_flags(scanned, all ? OP_WB : OP_BW, s.lo, b, 0, 0, nThread);
-  } else if (TYPEOF(scanned) == REALSXP && s.n_present == 1 && !s.na && !s.nan) {
-    flags = aa_scalar_flags(scanned, all ? OP_NE : OP_EQ, 0, 0, s.first, 0, nThread);
+    flags = aa_scalar_flags(scanned.value, all ? OP_WB : OP_BW, s.lo, b, 0, 0, nThread);
+  } else if (TYPEOF(scanned.value) == REALSXP && s.n_present == 1 && !s.na && !s.nan) {
+    flags = aa_scalar_flags(scanned.value, all ? OP_NE : OP_EQ, 0, 0, s.first, 0, nThread);
   } else {
     flags = aa_numeric_scan(scanned, &s, false, !all, nThread);
   }
@@ -437,8 +441,10 @@ SEXP any_all_in(SEXP x, SEXP table, bool all, bool negate, int nThread) {
   }
   // any(!member) == !all(member), and vice versa.
   const bool inclusion = all != negate;
+  const aa_operand lhs = {x, "The left operand of `expr`"};
+  const aa_operand rhs = {table, "The right operand of `expr`"};
   const bool ans = aa_int_like(x) && aa_int_like(table) ?
-    aa_integer_relation(x, table, inclusion, nThread) :
-    aa_numeric_relation(x, table, inclusion, nThread);
+    aa_integer_relation(lhs, rhs, inclusion, nThread) :
+    aa_numeric_relation(lhs, rhs, inclusion, nThread);
   return ScalarLogical(ans != negate);
 }

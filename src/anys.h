@@ -25,6 +25,11 @@
 
 typedef int (*aa_scan_fn)(void * ctx, R_xlen_t lo, R_xlen_t hi);
 
+typedef struct {
+  SEXP value;
+  const char * label; // Public argument or expression operand
+} aa_operand;
+
 // Scan [0, N) with scan(ctx, ., .), in parallel chunks when worthwhile,
 // stopping once any chunk reports AA_HIT. Returns the OR of the flags.
 int aa_drive(aa_scan_fn scan, void * ctx, R_xlen_t N, int nThread);
@@ -51,20 +56,32 @@ static inline const int * aa_int_ptr(SEXP x) {
 #endif
 }
 
+// # nocov start
+static inline void aa_workspace_error(const char * label, uint64_t n, size_t size) {
+  const uint64_t limit = SIZE_MAX < (uint64_t)R_XLEN_T_MAX ? SIZE_MAX : (uint64_t)R_XLEN_T_MAX;
+  error("%s required %llu workspace entries of %zu bytes, but the limit is %llu entries of that size.",
+        label, (unsigned long long)n, size, (unsigned long long)(limit / size));
+}
+// # nocov end
+
 // Used on the main thread when the input has no resident data pointer.
-static inline R_xlen_t aa_int_region(SEXP x, R_xlen_t at, R_xlen_t n, int * buf) {
+static inline R_xlen_t aa_int_region(SEXP x, R_xlen_t at, R_xlen_t n, int * buf, const char * label) {
 #if R_VERSION >= R_Version(3, 5, 0)
   R_xlen_t got = TYPEOF(x) == LGLSXP ? LOGICAL_GET_REGION(x, at, n, buf) :
     INTEGER_GET_REGION(x, at, n, buf);
-  if (got > 0 && got <= n) {
-    return got;
+  if (got <= 0 || got > n) {
+    error("%s returned a region of length %lld at position %lld, but the region must have length from 1 through %lld.",
+          label, (long long)got, (long long)at + 1, (long long)n);
   }
-#endif
-  error("Unable to read an integer vector region.");
+  return got;
+#else
+  // Older R versions always provide resident data through aa_int_ptr().
+  error("%s was read by region, but this R version requires resident integer or logical data.", label); // # nocov
   return 0;
+#endif
 }
 
-bool aa_integer_relation(SEXP x, SEXP y, bool all, int nThread);
+bool aa_integer_relation(aa_operand x, aa_operand y, bool all, int nThread);
 
 // any(x %in% table) / all(x %in% table), or NULL when unsupported
 SEXP any_all_in(SEXP x, SEXP table, bool all, bool negate, int nThread);

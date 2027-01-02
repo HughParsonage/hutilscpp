@@ -1,4 +1,5 @@
 #include "anys.h"
+#include <stdio.h>
 
 #define IM_REGION 4096
 #define IM_WINDOW 16777216
@@ -21,19 +22,22 @@ typedef struct {
   int direction;         // Known order of unique keys: +1, -1, or unknown (0)
   uint64_t slots;        // Addressable slots, including any holes
   uint64_t need;         // Number of distinct keys
+  const char * label;
 } im_domain;
 
 typedef struct {
   SEXP vector;
   const int * data;
   R_xlen_t n;
+  const char * label;
   int buf[IM_REGION];
 } im_input;
 
-static void im_open(im_input * in, SEXP x) {
-  in->vector = x;
-  in->data = aa_int_ptr(x);
-  in->n = xlength(x);
+static void im_open(im_input * in, aa_operand x) {
+  in->vector = x.value;
+  in->data = aa_int_ptr(x.value);
+  in->n = xlength(x.value);
+  in->label = x.label;
 }
 
 static const int * im_block(im_input * in, R_xlen_t at, R_xlen_t limit, R_xlen_t * n) {
@@ -45,7 +49,7 @@ static const int * im_block(im_input * in, R_xlen_t at, R_xlen_t limit, R_xlen_t
   if (in->data) {
     return in->data + at;
   }
-  *n = aa_int_region(in->vector, at, *n, in->buf);
+  *n = aa_int_region(in->vector, at, *n, in->buf, in->label);
   return in->buf;
 }
 
@@ -53,9 +57,9 @@ static const int * im_region(im_input * in, R_xlen_t at, R_xlen_t * n) {
   return im_block(in, at, IM_WINDOW, n);
 }
 
-static void * im_alloc(uint64_t n, size_t size, bool clear) {
+static void * im_alloc(uint64_t n, size_t size, bool clear, const char * label) {
   if (n > SIZE_MAX / size || n > (uint64_t)R_XLEN_T_MAX / size) {
-    error("Integer membership workspace is too large."); // # nocov
+    aa_workspace_error(label, n, size); // # nocov
   }
   void * p = R_alloc((size_t)n, (int)size);
   if (clear && n) {
@@ -98,7 +102,7 @@ static bool im_hash_add(im_domain * d, int v) {
   if (d->hash == NULL) {
     d->shift = 58;
     d->slots = 65;
-    d->hash = im_alloc(64, sizeof(*d->hash), true);
+    d->hash = im_alloc(64, sizeof(*d->hash), true, d->label);
   }
   uint64_t i = im_hash_probe(d, key);
   if (d->hash[i]) {
@@ -109,7 +113,7 @@ static bool im_hash_add(im_domain * d, int v) {
     const uint32_t * old = d->hash;
     --d->shift;
     d->slots = 2 * capacity + 1;
-    d->hash = im_alloc(2 * capacity, sizeof(*d->hash), true);
+    d->hash = im_alloc(2 * capacity, sizeof(*d->hash), true, d->label);
     for (uint64_t j = 0; j < capacity; ++j) {
       if (old[j]) {
         d->hash[im_hash_probe(d, old[j])] = old[j];
@@ -180,8 +184,9 @@ static bool im_try_small(im_input * in, im_domain * d) {
   return true;
 }
 
-static im_domain im_prepare(SEXP x) {
-  im_domain d = {0};
+static im_domain im_prepare(aa_operand operand) {
+  im_domain d = {.label = operand.label};
+  const SEXP x = operand.value;
   const R_xlen_t n = xlength(x);
   if (n <= 4) {
     const int * p = aa_int_ptr(x);
@@ -191,7 +196,7 @@ static im_domain im_prepare(SEXP x) {
   }
 
   im_input in;
-  im_open(&in, x);
+  im_open(&in, operand);
   const int first = in.data ? in.data[0] : im_elt(x, 0);
   const int last = in.data ? in.data[n - 1] : im_elt(x, n - 1);
   if (im_sequence(&in, first, last)) {
@@ -216,7 +221,7 @@ static im_domain im_prepare(SEXP x) {
   if (span <= 65536 || span <= 8 * (uint64_t)n) {
     d.kind = IM_TABLE;
     d.slots = span;
-    d.table = im_alloc(span, sizeof(*d.table), true);
+    d.table = im_alloc(span, sizeof(*d.table), true, d.label);
     for (R_xlen_t at = 0, got; at < n; at += got) {
       const int * p = im_region(&in, at, &got);
       for (R_xlen_t j = 0; j < got; ++j) {
@@ -585,7 +590,7 @@ static aa_scan_fn im_kernel(const im_scan * c) {
   return NULL; // # nocov
 }
 
-static bool im_run(SEXP x, im_scan * c, R_xlen_t start, int nThread) {
+static bool im_run(aa_operand x, im_scan * c, R_xlen_t start, int nThread) {
   im_input in;
   im_open(&in, x);
   const aa_scan_fn scan = im_kernel(c);
@@ -611,9 +616,9 @@ static uint64_t im_goal(const im_domain * d) {
 static void im_allocate_marks(im_scan * c) {
   const uint64_t slots = c->d->slots;
   if (slots <= IM_BYTE_MARKS_MAX) {
-    c->bytes = im_alloc(slots, sizeof(*c->bytes), true);
+    c->bytes = im_alloc(slots, sizeof(*c->bytes), true, c->d->label);
   } else {
-    c->seen = im_alloc((slots + 63) / 64, sizeof(*c->seen), true);
+    c->seen = im_alloc((slots + 63) / 64, sizeof(*c->seen), true, c->d->label);
   }
 }
 
@@ -629,9 +634,9 @@ static im_scan im_coverage(const im_domain * d, enum im_mode mode, bool marks) {
   return c;
 }
 
-static bool im_relation(SEXP x, SEXP y, const im_domain * range, bool all, int nThread) {
-  const R_xlen_t nx = xlength(x);
-  const uint64_t ny = range ? range->need : (uint64_t)xlength(y);
+static bool im_relation(aa_operand x, aa_operand y, const im_domain * range, bool all, int nThread) {
+  const R_xlen_t nx = xlength(x.value);
+  const uint64_t ny = range ? range->need : (uint64_t)xlength(y.value);
   if (nx == 0 || ny == 0) return all && nx == 0;
   const bool index_x = !range && (all ? (uint64_t)nx < ny : (uint64_t)nx <= ny);
   const im_domain d = range ? *range : im_prepare(index_x ? x : y);
@@ -643,7 +648,7 @@ static bool im_relation(SEXP x, SEXP y, const im_domain * range, bool all, int n
   return all != im_run(index_x ? y : x, &c, 0, nThread);
 }
 
-bool aa_integer_relation(SEXP x, SEXP y, bool all, int nThread) {
+bool aa_integer_relation(aa_operand x, aa_operand y, bool all, int nThread) {
   return im_relation(x, y, NULL, all, nThread);
 }
 
@@ -658,23 +663,86 @@ static bool im_plain_integer(SEXP x) {
 #endif
 }
 
-static void im_require_integer(SEXP x, const char * arg) {
-  if (!im_plain_integer(x)) {
-    error("`%s` must be a plain integer vector.", arg);
+static void im_require_unclassed(SEXP x, const char * arg, const char * expected) {
+  if (isS4(x)) {
+    error("`%s` was an S4 object, but must be %s.", arg, expected);
+  }
+  if (getAttrib(x, R_DimSymbol) != R_NilValue) {
+    error("`%s` had a `dim` attribute, but must be %s.", arg, expected);
+  }
+  if (isObject(x)) {
+    if (inherits(x, "hutilscpp_setrange")) {
+      error("`%s` was a `setrange()` descriptor, but must be %s.", arg, expected);
+    }
+    SEXP cls = getAttrib(x, R_ClassSymbol);
+    if (TYPEOF(cls) == STRSXP && xlength(cls)) {
+      error("`%s` had class '%.80s', but must be %s.", arg, CHAR(STRING_ELT(cls, 0)), expected);
+    }
+    error("`%s` was marked as an object without a class name, but must be %s.", arg, expected); // # nocov
   }
 }
 
+static void im_require_integer(SEXP x, const char * arg, bool allow_range) {
+  if (im_plain_integer(x)) {
+    return;
+  }
+  const char * expected = allow_range ? "a plain integer vector or a `setrange()` descriptor" :
+    "a plain integer vector";
+  if (TYPEOF(x) != INTSXP) {
+    error("`%s` was type '%s', but must be %s.", arg, type2char(TYPEOF(x)), expected);
+  }
+  im_require_unclassed(x, arg, expected);
+#if R_VERSION >= R_Version(4, 6, 0)
+  SEXP names = PROTECT(R_getAttribNames(x));
+  for (R_xlen_t i = 0; i < xlength(names); ++i) {
+    const char * name = CHAR(STRING_ELT(names, i));
+    if (strcmp(name, "names") != 0) {
+      error("`%s` had attribute '%.80s', but must be %s. Plain integer vectors may only have names.",
+            arg, name, expected);
+    }
+  }
+  UNPROTECT(1); // # nocov
+#else
+  for (SEXP attr = ATTRIB(x); attr != R_NilValue; attr = CDR(attr)) {
+    if (TAG(attr) != R_NamesSymbol) {
+      error("`%s` had attribute '%.80s', but must be %s. Plain integer vectors may only have names.",
+            arg, CHAR(PRINTNAME(TAG(attr))), expected);
+    }
+  }
+#endif
+  error("`%s` had unsupported attributes, but must be %s.", arg, expected); // # nocov
+}
+
 static int im_whole(SEXP x, const char * arg, int min) {
-  double v = R_NaN;
-  if ((TYPEOF(x) == INTSXP || TYPEOF(x) == REALSXP) && !isObject(x) && !isS4(x) &&
-      getAttrib(x, R_DimSymbol) == R_NilValue && xlength(x) == 1) {
-    if (TYPEOF(x) == INTSXP) v = INTEGER_ELT(x, 0);
-    if (TYPEOF(x) == REALSXP) v = REAL_ELT(x, 0);
+  const SEXPTYPE type = TYPEOF(x);
+  if (type != INTSXP && type != REALSXP) {
+    error("`%s` was type '%s', but must be a single whole number from %d through %d.",
+          arg, type2char(type), min, INT_MAX);
   }
-  if (!(v >= min && v <= INT_MAX && v == (double)(int)v)) {
-    error("`%s` must be a single whole number in %d through %d.", arg, min, INT_MAX);
+  im_require_unclassed(x, arg, "one unclassed numeric value without dimensions");
+  if (xlength(x) != 1) {
+    error("`%s` had length %lld, but must be a single whole number from %d through %d.",
+          arg, (long long)xlength(x), min, INT_MAX);
   }
-  return (int)v;
+  const int iv = type == INTSXP ? INTEGER_ELT(x, 0) : NA_INTEGER;
+  const double v = type == REALSXP ? REAL_ELT(x, 0) : (iv == NA_INTEGER ? NA_REAL : (double)iv);
+  if (v >= min && v <= INT_MAX && v == (double)(int)v) {
+    return (int)v;
+  }
+  char number[32];
+  const char * shown = number;
+  if (ISNA(v)) {
+    shown = "NA";
+  } else if (ISNAN(v)) {
+    shown = "NaN";
+  } else if (v == R_PosInf) {
+    shown = "Inf";
+  } else if (v == R_NegInf) {
+    shown = "-Inf";
+  } else {
+    snprintf(number, sizeof number, "%.17g", v);
+  }
+  error("`%s` was %s, but must be a single whole number from %d through %d.", arg, shown, min, INT_MAX);
 }
 
 SEXP Csetrange(SEXP from, SEXP to) {
@@ -691,42 +759,65 @@ SEXP Csetrange(SEXP from, SEXP to) {
 
 static bool im_as_range(SEXP y, im_domain * d) {
   if (!inherits(y, "hutilscpp_setrange")) {
-    im_require_integer(y, "y");
+    im_require_integer(y, "y", true);
     return false;
   }
-  SEXP cls = getAttrib(y, R_ClassSymbol);
-  if (TYPEOF(y) != INTSXP || xlength(y) != 2 || xlength(cls) != 1 ||
-      isS4(y) || getAttrib(y, R_DimSymbol) != R_NilValue ||
-      INTEGER_ELT(y, 0) == NA_INTEGER || INTEGER_ELT(y, 1) == NA_INTEGER) {
-    error("Invalid setrange descriptor.");
+  if (TYPEOF(y) != INTSXP) {
+    error("`y` was type '%s', but a `setrange()` descriptor must have integer endpoints.",
+          type2char(TYPEOF(y)));
   }
-  im_range(d, INTEGER_ELT(y, 0), INTEGER_ELT(y, 1));
+  if (xlength(y) != 2) {
+    error("`y` had length %lld, but a `setrange()` descriptor must have two endpoints.",
+          (long long)xlength(y));
+  }
+  const R_xlen_t classes = xlength(getAttrib(y, R_ClassSymbol));
+  if (classes != 1) {
+    error("`y` had %lld classes, but must have the single class returned by `setrange()`.",
+          (long long)classes);
+  }
+  if (isS4(y)) {
+    error("`y` was an S4 object, but a `setrange()` descriptor must be an S3 integer vector.");
+  }
+  if (getAttrib(y, R_DimSymbol) != R_NilValue) {
+    error("`y` had a `dim` attribute, but a `setrange()` descriptor must be a vector without dimensions.");
+  }
+  const int from = INTEGER_ELT(y, 0);
+  if (from == NA_INTEGER) {
+    error("`y` had NA at its first endpoint, but a `setrange()` descriptor must have non-missing endpoints.");
+  }
+  const int to = INTEGER_ELT(y, 1);
+  if (to == NA_INTEGER) {
+    error("`y` had NA at its second endpoint, but a `setrange()` descriptor must have non-missing endpoints.");
+  }
+  d->label = "`y`";
+  im_range(d, from, to);
   return true;
 }
 
 SEXP Csetsubset(SEXP x, SEXP y) {
-  im_require_integer(x, "x");
+  im_require_integer(x, "x", false);
   im_domain d = {0};
   const bool range = im_as_range(y, &d);
-  return ScalarLogical(im_relation(x, y, range ? &d : NULL, true, 1));
+  return ScalarLogical(im_relation((aa_operand){x, "`x`"}, (aa_operand){y, "`y`"}, range ? &d : NULL, true, 1));
 }
 
 SEXP Csetcovers(SEXP x, SEXP y) {
-  im_require_integer(x, "x");
+  im_require_integer(x, "x", false);
   im_domain d = {0};
+  const aa_operand rows = {x, "`x`"};
   if (!im_as_range(y, &d)) {
-    return ScalarLogical(im_relation(y, x, NULL, true, 1));
+    return ScalarLogical(im_relation((aa_operand){y, "`y`"}, rows, NULL, true, 1));
   }
   if (d.need > (uint64_t)xlength(x)) return ScalarLogical(false);
   im_scan c = im_coverage(&d, IM_COVER, true);
-  return ScalarLogical(im_run(x, &c, 0, 1));
+  return ScalarLogical(im_run(rows, &c, 0, 1));
 }
 
 static bool im_overlap(SEXP x, SEXP y) {
-  im_require_integer(x, "x");
+  im_require_integer(x, "x", false);
   im_domain d = {0};
   const bool range = im_as_range(y, &d);
-  return im_relation(x, y, range ? &d : NULL, false, 1);
+  return im_relation((aa_operand){x, "`x`"}, (aa_operand){y, "`y`"}, range ? &d : NULL, false, 1);
 }
 
 SEXP Csetoverlaps(SEXP x, SEXP y) {
@@ -738,28 +829,29 @@ SEXP Csetdisjoint(SEXP x, SEXP y) {
 }
 
 SEXP Csetequal_int(SEXP x, SEXP y) {
-  im_require_integer(x, "x");
+  im_require_integer(x, "x", false);
   im_domain d = {0};
   const bool range = im_as_range(y, &d);
+  aa_operand rows = {x, "`x`"};
   if (!range) {
+    aa_operand keys = {y, "`y`"};
     if (xlength(x) < xlength(y)) {
-      SEXP tmp = x;
-      x = y;
-      y = tmp;
+      rows = keys;
+      keys = (aa_operand){x, "`x`"};
     }
-    d = im_prepare(y);
+    d = im_prepare(keys);
   }
-  const R_xlen_t n = xlength(x);
+  const R_xlen_t n = xlength(rows.value);
   if (n == 0 || d.need == 0) return ScalarLogical(n == 0 && d.need == 0);
   if ((uint64_t)n < d.need) return ScalarLogical(false);
   im_scan c = im_coverage(&d, IM_EQUAL, true);
-  if (!im_run(x, &c, 0, 1) || c.first) return ScalarLogical(false);
+  if (!im_run(rows, &c, 0, 1) || c.first) return ScalarLogical(false);
   c.mode = IM_WITNESS;
-  return ScalarLogical(!im_run(x, &c, c.progress, 1));
+  return ScalarLogical(!im_run(rows, &c, c.progress, 1));
 }
 
 SEXP Csetrows(SEXP x, SEXP y, SEXP Count, SEXP Inside) {
-  im_require_integer(x, "x");
+  im_require_integer(x, "x", false);
   const bool count = asLogical(Count);
   const bool want = asLogical(Inside);
   im_domain d = {0};
@@ -767,9 +859,9 @@ SEXP Csetrows(SEXP x, SEXP y, SEXP Count, SEXP Inside) {
   const R_xlen_t n = xlength(x);
   if (n == 0) return ScalarInteger(0);
   if (!range && xlength(y) == 0) return ScalarLength(want ? 0 : (count ? n : 1));
-  if (!range) d = im_prepare(y);
+  if (!range) d = im_prepare((aa_operand){y, "`y`"});
   im_scan c = {.d = &d, .mode = count ? IM_COUNT : IM_POSITION, .want = want};
-  im_run(x, &c, 0, 1);
+  im_run((aa_operand){x, "`x`"}, &c, 0, 1);
   return ScalarLength(count ? (want ? c.inside : n - c.inside) : c.first);
 }
 
@@ -779,21 +871,23 @@ static bool im_seen(const im_scan * c, uint64_t slot) {
   return c->seen && (c->seen[(slot - 1) >> 6] & im_bit(slot)) != 0;
 }
 
-static SEXP im_result_vector(SEXPTYPE type, uint64_t n) {
+static SEXP im_result_vector(SEXPTYPE type, uint64_t n, const char * label) {
   const size_t width = type == REALSXP ? sizeof(double) : sizeof(int);
-  if (n > R_XLEN_T_MAX || n > SIZE_MAX / width) {
-    error("Integer membership result is too long.");
+  const uint64_t limit = SIZE_MAX / width < R_XLEN_T_MAX ? SIZE_MAX / width : R_XLEN_T_MAX;
+  if (n > limit) {
+    error("%s required a result of length %llu, but the maximum '%s' result length on this platform is %llu.",
+          label, (unsigned long long)n, type2char(type), (unsigned long long)limit);
   }
   return allocVector(type, (R_xlen_t)n);
 }
 
 // Output order comes from the descriptor or the first occurrence in y.
 // Reuse the marks to suppress duplicate missing keys while emitting them.
-static SEXP im_missing(SEXP y, im_scan * c, bool range) {
+static SEXP im_missing(aa_operand y, im_scan * c, bool range) {
   const im_domain * d = c->d;
   const uint64_t found = d->slots <= 64 ? c->found : im_found(c);
   const uint64_t missing = d->need - found;
-  SEXP ans = PROTECT(im_result_vector(INTSXP, missing));
+  SEXP ans = PROTECT(im_result_vector(INTSXP, missing, y.label));
   if (missing == 0) {
     UNPROTECT(1);
     return ans;
@@ -853,42 +947,44 @@ static SEXP im_pair(const char * a, const char * b, const char * third) {
 }
 
 SEXP Csetcheck(SEXP x, SEXP y, SEXP Diagnose) {
-  im_require_integer(x, "x");
+  im_require_integer(x, "x", false);
+  const aa_operand rows = {x, "`x`"};
+  const aa_operand keys = {y, "`y`"};
   im_domain d = {0};
   const bool range = im_as_range(y, &d);
-  if (!range) d = im_prepare(y);
+  if (!range) d = im_prepare(keys);
   const R_xlen_t n = xlength(x);
   const bool diagnose = asLogical(Diagnose);
   im_scan c = im_coverage(&d, diagnose ? IM_CHECK : IM_COVER, n > 0);
-  if (n && d.need) im_run(x, &c, 0, 1);
+  if (n && d.need) im_run(rows, &c, 0, 1);
   if (diagnose && c.progress < n) {
     if (d.need == 0) {
       c.outside = n;
       c.first = 1;
     } else {
       c.mode = IM_DIAGNOSE;
-      im_run(x, &c, c.progress, 1);
+      im_run(rows, &c, c.progress, 1);
       c.outside += n - c.progress - c.inside;
     }
   }
   if (d.slots <= 64) {
     for (uint64_t bits = c.small_seen; bits; bits &= bits - 1) ++c.found;
   }
-  if (!diagnose) return im_missing(y, &c, range);
+  if (!diagnose) return im_missing(keys, &c, range);
   SEXP ans = PROTECT(im_pair("n_outside", "first_outside", "missing"));
   SET_VECTOR_ELT(ans, 0, ScalarLength(c.outside));
   SET_VECTOR_ELT(ans, 1, ScalarLength(c.first));
-  SET_VECTOR_ELT(ans, 2, im_missing(y, &c, range));
+  SET_VECTOR_ELT(ans, 2, im_missing(keys, &c, range));
   UNPROTECT(1);
   return ans;
 }
 
-static R_xlen_t * im_ranks(SEXP y, const im_domain * d) {
+static R_xlen_t * im_ranks(aa_operand y, const im_domain * d) {
   if (d->direction || (d->kind >= IM_ONE && d->kind <= IM_FOUR)) {
     return NULL;
   }
   if (d->need == 0) return NULL; // # nocov
-  R_xlen_t * rank = im_alloc(d->slots, sizeof(*rank), true);
+  R_xlen_t * rank = im_alloc(d->slots, sizeof(*rank), true, y.label);
   R_xlen_t seen = 0;
   const im_slots_fn slots = im_slot_kernel(d);
   uint64_t ids[IM_REGION];
@@ -906,31 +1002,33 @@ static R_xlen_t * im_ranks(SEXP y, const im_domain * d) {
 }
 
 SEXP Csetcounts(SEXP x, SEXP y) {
-  im_require_integer(x, "x");
+  im_require_integer(x, "x", false);
+  const aa_operand rows = {x, "`x`"};
+  const aa_operand keys = {y, "`y`"};
   im_domain d = {0};
   const bool range = im_as_range(y, &d);
-  if (!range) d = im_prepare(y);
+  if (!range) d = im_prepare(keys);
   const R_xlen_t n = xlength(x);
   im_scan c = {.d = &d, .mode = IM_TALLY};
   SEXP ans = PROTECT(im_pair("counts", "n_outside", NULL));
   if (n <= INT_MAX || d.need == 0) {
-    SEXP counts = PROTECT(im_result_vector(INTSXP, d.need));
+    SEXP counts = PROTECT(im_result_vector(INTSXP, d.need, keys.label));
     SET_VECTOR_ELT(ans, 0, counts);
     c.int_counts = INTEGER(counts);
     if (d.need) memset(c.int_counts, 0, (size_t)d.need * sizeof(*c.int_counts));
     if (n && d.need) {
-      c.rank = im_ranks(y, &d);
-      im_run(x, &c, 0, 1);
+      c.rank = im_ranks(keys, &d);
+      im_run(rows, &c, 0, 1);
     } else {
       c.outside = n;
     }
   } else {
-    c.rank = im_ranks(y, &d);
-    c.counts = im_alloc(d.need, sizeof(*c.counts), true);
-    im_run(x, &c, 0, 1);
+    c.rank = im_ranks(keys, &d);
+    c.counts = im_alloc(d.need, sizeof(*c.counts), true, keys.label);
+    im_run(rows, &c, 0, 1);
     bool wide = false;
     for (uint64_t i = 0; i < d.need; ++i) wide |= c.counts[i] > INT_MAX;
-    SEXP counts = PROTECT(im_result_vector(wide ? REALSXP : INTSXP, d.need));
+    SEXP counts = PROTECT(im_result_vector(wide ? REALSXP : INTSXP, d.need, keys.label));
     SET_VECTOR_ELT(ans, 0, counts);
     if (wide) {
       double * out = REAL(counts);
@@ -945,13 +1043,15 @@ SEXP Csetcounts(SEXP x, SEXP y) {
   return ans;
 }
 
-static R_xlen_t im_duplicate(SEXP x, int k) {
-  const R_xlen_t n = xlength(x);
+static R_xlen_t im_duplicate(aa_operand x, int k, const char * limit_label) {
+  const R_xlen_t n = xlength(x.value);
   // A large limit with few rows uses workspace proportional to observed keys.
   const bool packed = (uint64_t)k <= 8 * (uint64_t)n;
   im_scan c = {0};
-  im_domain h = {0};
-  if (packed && k) c.seen = im_alloc(((uint64_t)k + 63) / 64, sizeof(*c.seen), true);
+  im_domain h = {.label = x.label};
+  if (packed && k) {
+    c.seen = im_alloc(((uint64_t)k + 63) / 64, sizeof(*c.seen), true, limit_label);
+  }
   im_input in;
   im_open(&in, x);
   for (R_xlen_t at = 0, got; at < n; at += got) {
@@ -967,14 +1067,14 @@ static R_xlen_t im_duplicate(SEXP x, int k) {
 }
 
 SEXP Cfirst_duplicate_or_invalid(SEXP x, SEXP k) {
-  im_require_integer(x, "x");
-  return ScalarLength(im_duplicate(x, im_whole(k, "k", 0)));
+  im_require_integer(x, "x", false);
+  return ScalarLength(im_duplicate((aa_operand){x, "`x`"}, im_whole(k, "k", 0), "`k`"));
 }
 
 SEXP Cis_permutation(SEXP x) {
-  im_require_integer(x, "x");
+  im_require_integer(x, "x", false);
   const R_xlen_t n = xlength(x);
-  return ScalarLogical(n <= INT_MAX && im_duplicate(x, (int)n) == 0);
+  return ScalarLogical(n <= INT_MAX && im_duplicate((aa_operand){x, "`x`"}, (int)n, "`x`") == 0);
 }
 
 typedef struct {
@@ -1005,8 +1105,8 @@ static R_xlen_t im_group_block(im_group_input * in, R_xlen_t at, bool read_rows)
 
 static void im_groups_small(im_group_input * in, bool equal, int * ans) {
   const uint64_t n = in->g->need;
-  uint64_t * seen = im_alloc(n, sizeof(*seen), true);
-  unsigned char * outsider = equal ? im_alloc(n, sizeof(*outsider), true) : NULL;
+  uint64_t * seen = im_alloc(n, sizeof(*seen), true, in->g->label);
+  unsigned char * outsider = equal ? im_alloc(n, sizeof(*outsider), true, in->g->label) : NULL;
   for (R_xlen_t at = 0, got; at < in->rows.n; at += got) {
     got = im_group_block(in, at, true);
     for (R_xlen_t j = 0; j < got; ++j) {
@@ -1027,8 +1127,8 @@ static void im_groups_small(im_group_input * in, bool equal, int * ans) {
 static void im_groups_large(im_group_input * in, bool equal, int * ans) {
   const im_domain * d = in->d;
   const R_xlen_t ngroups = (R_xlen_t)in->g->need;
-  R_xlen_t * end = im_alloc(ngroups, sizeof(*end), true);
-  R_xlen_t * next = im_alloc(ngroups, sizeof(*next), false);
+  R_xlen_t * end = im_alloc(ngroups, sizeof(*end), true, in->g->label);
+  R_xlen_t * next = im_alloc(ngroups, sizeof(*next), false, in->g->label);
   for (R_xlen_t at = 0, got; at < in->groups.n; at += got) {
     got = im_group_block(in, at, false);
     for (R_xlen_t j = 0; j < got; ++j) ++end[in->gids[j]];
@@ -1042,7 +1142,7 @@ static void im_groups_large(im_group_input * in, bool equal, int * ans) {
     end[i] = total;
   }
   if (total == 0) return;
-  uint64_t * slots = im_alloc(total, sizeof(*slots), false);
+  uint64_t * slots = im_alloc(total, sizeof(*slots), false, "The combination of `x` and `group`");
   for (R_xlen_t at = 0, got; at < in->rows.n; at += got) {
     got = im_group_block(in, at, true);
     for (R_xlen_t j = 0; j < got; ++j) {
@@ -1082,15 +1182,19 @@ static void im_groups_large(im_group_input * in, bool equal, int * ans) {
 }
 
 SEXP Cset_by(SEXP x, SEXP group, SEXP y, SEXP Equal) {
-  im_require_integer(x, "x");
-  im_require_integer(group, "group");
-  if (xlength(group) != xlength(x)) error("`group` must have the same length as `x`.");
+  im_require_integer(x, "x", false);
+  im_require_integer(group, "group", false);
+  if (xlength(group) != xlength(x)) {
+    error("`group` had length %lld and `x` had length %lld, but they must have the same length.",
+          (long long)xlength(group), (long long)xlength(x));
+  }
+  const aa_operand groups = {group, "`group`"};
   im_domain d = {0};
   const bool range = im_as_range(y, &d);
-  if (!range) d = im_prepare(y);
+  if (!range) d = im_prepare((aa_operand){y, "`y`"});
   const bool equal = asLogical(Equal);
-  const im_domain g = im_prepare(group);
-  SEXP ans = PROTECT(im_result_vector(LGLSXP, g.need));
+  const im_domain g = im_prepare(groups);
+  SEXP ans = PROTECT(im_result_vector(LGLSXP, g.need, groups.label));
   int * out = LOGICAL(ans);
   if (d.need == 0 || d.need > (uint64_t)xlength(x)) {
     for (uint64_t i = 0; i < g.need; ++i) out[i] = d.need == 0 && !equal;
@@ -1098,11 +1202,11 @@ SEXP Cset_by(SEXP x, SEXP group, SEXP y, SEXP Equal) {
     im_group_input in;
     in.d = &d;
     in.g = &g;
-    in.rank = im_ranks(group, &g);
+    in.rank = im_ranks(groups, &g);
     in.xslots = im_slot_kernel(&d);
     in.gslots = im_slot_kernel(&g);
-    im_open(&in.rows, x);
-    im_open(&in.groups, group);
+    im_open(&in.rows, (aa_operand){x, "`x`"});
+    im_open(&in.groups, groups);
     if (d.slots <= 64) im_groups_small(&in, equal, out);
     else im_groups_large(&in, equal, out);
   }

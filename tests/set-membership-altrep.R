@@ -45,12 +45,22 @@ run_membership_altrep_tests <- function() {
 
   for (limit in c(-1L, -2L)) {
     x <- fixture(5L, limit)
-    integer_error <- tryCatch(hutilscpp::first_in(x, 1L), error = identity)
-    numeric_error <- tryCatch(hutilscpp::anys(x %in% c(1, 2)), error = identity)
-    for (err in list(integer_error, numeric_error)) {
-      stopifnot(inherits(err, "error"),
-                grepl("Unable to read an integer vector region", conditionMessage(err), fixed = TRUE))
+    region_length <- if (limit == -1L) 0L else 6L
+    check_error <- function(expr, label) {
+      err <- tryCatch(expr, error = identity)
+      expected <- paste0(label, " returned a region of length ", region_length,
+                         " at position 1, but the region must have length from 1 through 5.")
+      stopifnot(inherits(err, "error"), identical(conditionMessage(err), expected))
     }
+    check_error(hutilscpp::first_in(x, 1L), "`x`")
+    check_error(hutilscpp::setcovers(1L, x), "`y`")
+    check_error(hutilscpp::setequal_int(x, 1:8), "`x`")
+    check_error(hutilscpp::setequal_int(1:8, x), "`y`")
+    check_error(hutilscpp::setcovers_by(1:5, x, 1L), "`group`")
+    check_error(hutilscpp::anys(x %in% 1L), "The left operand of `expr`")
+    check_error(hutilscpp::anys(1L %in% x), "The right operand of `expr`")
+    check_error(hutilscpp::anys(x %in% c(1, 2)), "The left operand of `expr`")
+    check_error(hutilscpp::anys(c(1, 2) %in% x), "The right operand of `expr`")
   }
 
   if (.Machine$sizeof.pointer >= 8L) {
