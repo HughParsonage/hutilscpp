@@ -2,6 +2,25 @@
 
 ### New features
 
+- Integer set relations, row counts and first positions, missing keys and
+  per-key counts, grouped coverage and equality, and index validation now
+  have direct functions. `setcheck()` combines the outside count, first
+  outside position and missing keys in one scan. `setrange()` describes an
+  inclusive integer range in constant space. Integer `%in%` and `%notin%`
+  inside `anys()` and `alls()` share the new membership scans.
+- `anys(x <op> y)` and `alls(x <op> y)` are `any(x <op> y)` and
+  `all(x <op> y)` without allocating the logical vector, for the six
+  comparison operators, `%in%`, `%notin%`, and data.table's `%between%`.
+  The scan stops as soon as the answer is settled; comparisons are
+  vectorized, and with `nThread > 1` long vectors are split across threads.
+  For `%in%`, the lookup table is built from the shorter side, so
+  `alls(2000:2025 %in% year)` reads a long `year` column only until every
+  year has been seen. Results, including `NA` and `na.rm`, are the same as
+  base R's; other types, classed objects (e.g. factors, dates), and
+  recycling of unequal lengths are left to base R, with each operand still
+  evaluated once. `anys()` and `alls()` are shorthand: each operator has a
+  fixed meaning (`x %notin% y` is `!(x %in% y)`), and a definition in
+  scope, from the user or an attached package, is not used.
 - `row_id_by_pattern(DT)` assigns every row of a data.frame an integer id
   by the pattern of its cells (zero/nonzero for numeric, logical, and raw
   columns; distinct values for factor and character columns), ranked by
