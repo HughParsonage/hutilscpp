@@ -55,7 +55,7 @@ static const int * im_region(im_input * in, R_xlen_t at, R_xlen_t * n) {
 
 static void * im_alloc(uint64_t n, size_t size, bool clear) {
   if (n > SIZE_MAX / size || n > (uint64_t)R_XLEN_T_MAX / size) {
-    error("Integer membership workspace is too large.");
+    error("Integer membership workspace is too large."); // # nocov
   }
   void * p = R_alloc((size_t)n, (int)size);
   if (clear && n) {
@@ -246,11 +246,14 @@ static im_domain im_prepare(SEXP x) {
 }
 
 // Value lookups return one-based slots. Zero is reserved for outsiders.
+// Callers resolve empty domains before dispatching a scan.
+// # nocov start
 static inline uint64_t im_slot_empty(const im_domain * d, int v) {
   (void)d;
   (void)v;
   return 0;
 }
+// # nocov end
 
 static inline uint64_t im_slot_range(const im_domain * d, int v) {
   const uint32_t u = im_offset(d, v);
@@ -290,8 +293,8 @@ static inline uint64_t im_slot_hash(const im_domain * d, int v) {
   return d->hash[i] ? i + 1 : 0;
 }
 
-#define IM_KINDS(X) \
-  X(EMPTY, empty) X(RANGE, range) X(ONE, one) X(TWO, two) \
+#define IM_NONEMPTY_KINDS(X) \
+  X(RANGE, range) X(ONE, one) X(TWO, two) \
   X(THREE, three) X(FOUR, four) X(TABLE, table) X(HASH, hash)
 
 typedef void (*im_slots_fn)(const im_domain *, const int *, R_xlen_t, uint64_t *);
@@ -300,12 +303,16 @@ typedef void (*im_slots_fn)(const im_domain *, const int *, R_xlen_t, uint64_t *
 static void im_slots_ ## name(const im_domain * d, const int * x, R_xlen_t n, uint64_t * out) { \
   for (R_xlen_t i = 0; i < n; ++i) out[i] = im_slot_ ## name(d, x[i]); \
 }
-IM_KINDS(IM_SLOT_BLOCK)
+IM_SLOT_BLOCK(EMPTY, empty) // # nocov
+IM_NONEMPTY_KINDS(IM_SLOT_BLOCK)
 
 #define IM_SLOT_CASE(kind, name) case IM_ ## kind: return im_slots_ ## name;
 static im_slots_fn im_slot_kernel(const im_domain * d) {
-  switch (d->kind) { IM_KINDS(IM_SLOT_CASE) }
-  return NULL;
+  switch (d->kind) {
+  case IM_EMPTY: return im_slots_empty; // # nocov
+    IM_NONEMPTY_KINDS(IM_SLOT_CASE)
+  }
+  return NULL; // # nocov
 }
 
 // These forms only answer membership, so the compiler can reduce several
@@ -390,7 +397,8 @@ static int im_members_ ## name(void * ctx, R_xlen_t lo, R_xlen_t hi) { \
   } \
   return 0; \
 }
-IM_KINDS(IM_MEMBER_SCAN)
+IM_MEMBER_SCAN(EMPTY, empty) // # nocov
+IM_NONEMPTY_KINDS(IM_MEMBER_SCAN)
 
 static uint64_t im_mark_small(im_scan * c, uint64_t bits) {
 #ifdef _OPENMP
@@ -550,7 +558,8 @@ static int im_track_ ## name ## _ ## storage(void * ctx, R_xlen_t lo, R_xlen_t h
   return 0; \
 }
 #define IM_TRACK_WORD(kind, name) IM_TRACK_SCAN(kind, name, word)
-IM_KINDS(IM_TRACK_WORD)
+IM_TRACK_WORD(EMPTY, empty) // # nocov
+IM_NONEMPTY_KINDS(IM_TRACK_WORD)
 IM_TRACK_SCAN(RANGE, range, byte)
 IM_TRACK_SCAN(TABLE, table, byte)
 IM_TRACK_SCAN(HASH, hash, byte)
@@ -559,15 +568,21 @@ IM_TRACK_SCAN(HASH, hash, byte)
 #define IM_TRACK_CASE(kind, name) case IM_ ## kind: return im_track_ ## name ## _word;
 static aa_scan_fn im_kernel(const im_scan * c) {
   if (c->mode < IM_COVER) {
-    switch (c->d->kind) { IM_KINDS(IM_MEMBER_CASE) }
+    switch (c->d->kind) {
+    case IM_EMPTY: return im_members_empty; // # nocov
+      IM_NONEMPTY_KINDS(IM_MEMBER_CASE)
+    }
   }
   if (c->bytes) {
     if (c->d->kind == IM_RANGE) return im_track_range_byte;
     if (c->d->kind == IM_TABLE) return im_track_table_byte;
     return im_track_hash_byte;
   }
-  switch (c->d->kind) { IM_KINDS(IM_TRACK_CASE) }
-  return NULL;
+  switch (c->d->kind) {
+  case IM_EMPTY: return im_track_empty_word; // # nocov
+    IM_NONEMPTY_KINDS(IM_TRACK_CASE)
+  }
+  return NULL; // # nocov
 }
 
 static bool im_run(SEXP x, im_scan * c, R_xlen_t start, int nThread) {
@@ -869,9 +884,10 @@ SEXP Csetcheck(SEXP x, SEXP y, SEXP Diagnose) {
 }
 
 static R_xlen_t * im_ranks(SEXP y, const im_domain * d) {
-  if (d->direction || (d->kind >= IM_ONE && d->kind <= IM_FOUR) || d->need == 0) {
+  if (d->direction || (d->kind >= IM_ONE && d->kind <= IM_FOUR)) {
     return NULL;
   }
+  if (d->need == 0) return NULL; // # nocov
   R_xlen_t * rank = im_alloc(d->slots, sizeof(*rank), true);
   R_xlen_t seen = 0;
   const im_slots_fn slots = im_slot_kernel(d);

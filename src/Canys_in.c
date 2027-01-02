@@ -87,7 +87,7 @@ static inline unsigned char * aa_hfind(aa_set * s, uint64_t key) {
 static void aa_hinit(aa_set * s, int bits) {
   const uint64_t m = (uint64_t)1 << bits;
   if (m > SIZE_MAX / sizeof(uint64_t) || m > R_XLEN_T_MAX / sizeof(uint64_t)) {
-    error("Numeric membership workspace is too large.");
+    error("Numeric membership workspace is too large."); // # nocov
   }
   s->mask = m - 1;
   s->shift = 64 - bits;
@@ -243,7 +243,7 @@ static void aa_set_build(aa_set * s, SEXP v) {
     s->lo_d = mn;
     s->hi_d = mx;
     if (s->span > SIZE_MAX || s->span > R_XLEN_T_MAX) {
-      error("Numeric membership workspace is too large.");
+      error("Numeric membership workspace is too large."); // # nocov
     }
     s->state = (unsigned char *)R_alloc((size_t)s->span, sizeof(*s->state));
     memset(s->state, 0, (size_t)s->span);
