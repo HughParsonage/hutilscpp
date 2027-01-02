@@ -1,7 +1,7 @@
 #ifndef HUTILSCPP_ANYS_H
 #define HUTILSCPP_ANYS_H
 
-// Internal to Canys.c and Canys_in.c: anys() / alls().
+// Internal to anys(), alls(), and the integer membership routines.
 
 #include "hutilscpp.h"
 #include <string.h>
@@ -43,7 +43,30 @@ static inline const int * aa_ints(SEXP x) {
   return TYPEOF(x) == LGLSXP ? LOGICAL(x) : INTEGER(x);
 }
 
+static inline const int * aa_int_ptr(SEXP x) {
+#if R_VERSION >= R_Version(3, 5, 0)
+  return DATAPTR_OR_NULL(x);
+#else
+  return aa_ints(x);
+#endif
+}
+
+// Used on the main thread when the input has no resident data pointer.
+static inline R_xlen_t aa_int_region(SEXP x, R_xlen_t at, R_xlen_t n, int * buf) {
+#if R_VERSION >= R_Version(3, 5, 0)
+  R_xlen_t got = TYPEOF(x) == LGLSXP ? LOGICAL_GET_REGION(x, at, n, buf) :
+    INTEGER_GET_REGION(x, at, n, buf);
+  if (got > 0 && got <= n) {
+    return got;
+  }
+#endif
+  error("Unable to read an integer vector region.");
+  return 0;
+}
+
+bool aa_integer_relation(SEXP x, SEXP y, bool all, int nThread);
+
 // any(x %in% table) / all(x %in% table), or NULL when unsupported
-SEXP any_all_in(SEXP x, SEXP table, bool all, int nThread);
+SEXP any_all_in(SEXP x, SEXP table, bool all, bool negate, int nThread);
 
 #endif

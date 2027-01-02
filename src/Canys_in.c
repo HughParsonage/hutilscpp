@@ -22,7 +22,6 @@
 // 0 not a member, 1 member not yet seen, 2 member seen.
 
 typedef struct {
-  bool dbl;              // keys compare as doubles
   bool all_int;          // present members are all integers (as values)
   bool direct;           // present members are integers in [lo, lo + span)
   bool contiguous;       // ... and every integer in that range is a member
@@ -60,17 +59,23 @@ static inline uint64_t aa_dkey(double v) {
   return aa_dbits(v == 0 ? 0.0 : v);
 }
 
-static inline uint64_t aa_ikey(int v) {
-  return (uint64_t)(uint32_t)v;
-}
-
 static inline uint64_t aa_hash(const aa_set * s, uint64_t key) {
   return (key * 0x9E3779B97F4A7C15ULL) >> s->shift;
 }
 
+static inline unsigned char aa_load(const unsigned char * p) {
+  unsigned char v;
+#ifdef _OPENMP
+#pragma omp atomic read
+#endif
+  v = *p;
+  return v;
+}
+
 static inline unsigned char * aa_hfind(aa_set * s, uint64_t key) {
   uint64_t h = aa_hash(s, key);
-  while (s->hstate[h]) {
+  // A seen scan can claim this slot while another worker probes it.
+  while (aa_load(s->hstate + h)) {
     if (s->keys[h] == key) {
       return s->hstate + h;
     }
@@ -81,6 +86,9 @@ static inline unsigned char * aa_hfind(aa_set * s, uint64_t key) {
 
 static void aa_hinit(aa_set * s, int bits) {
   const uint64_t m = (uint64_t)1 << bits;
+  if (m > SIZE_MAX / sizeof(uint64_t) || m > R_XLEN_T_MAX / sizeof(uint64_t)) {
+    error("Numeric membership workspace is too large.");
+  }
   s->mask = m - 1;
   s->shift = 64 - bits;
   s->keys = (uint64_t *)R_alloc(m, sizeof(uint64_t));
@@ -150,10 +158,6 @@ static inline unsigned char * look_d_direct(aa_set * s, double v) {
   return ISNAN(v) ? aa_missing(s, v) : &s->zero;
 }
 
-static inline unsigned char * look_i_hash_i(aa_set * s, int v) {
-  return v == NA_INTEGER ? &s->na : aa_hfind(s, aa_ikey(v));
-}
-
 static inline unsigned char * look_i_hash_d(aa_set * s, int v) {
   return v == NA_INTEGER ? &s->na : aa_hfind(s, aa_dkey((double)v));
 }
@@ -162,51 +166,73 @@ static inline unsigned char * look_d_hash(aa_set * s, double v) {
   return ISNAN(v) ? aa_missing(s, v) : aa_hfind(s, aa_dkey(v));
 }
 
-// The values of v (integer, logical, or double) as a set. Memory comes from
-// R_alloc, so is released when the .Call returns, even on error.
-static void aa_set_build(aa_set * s, SEXP v, bool dbl) {
-  memset(s, 0, sizeof *s);
-  s->dbl = dbl;
-  const R_xlen_t n = xlength(v);
-  const int * vi = aa_int_like(v) ? aa_ints(v) : NULL;
-  const double * vd = vi ? NULL : REAL(v);
+// The mixed/real path compares as doubles. Integer inputs without a data
+// pointer are read in bounded regions without materialising them.
+#define AA_NUM_REGION 4096
+#define AA_NUM_WINDOW 16777216
 
-  // Pass 1: missing members; whether the others are all integers, and their range
+typedef struct {
+  SEXP v;
+  const int * vi;
+  const double * vd;
+  R_xlen_t n;
+  int buf[AA_NUM_REGION];
+} aa_num_input;
+
+static void aa_num_open(aa_num_input * in, SEXP v) {
+  in->v = v;
+  in->vi = aa_int_like(v) ? aa_int_ptr(v) : NULL;
+  in->vd = aa_int_like(v) ? NULL : REAL(v);
+  in->n = xlength(v);
+}
+
+static R_xlen_t aa_num_region(aa_num_input * in, R_xlen_t at,
+                             const int ** vi, const double ** vd) {
+  const bool resident = in->vi || in->vd;
+  const R_xlen_t limit = resident ? AA_NUM_WINDOW : AA_NUM_REGION;
+  const R_xlen_t n = in->n - at < limit ? in->n - at : limit;
+  if (at) R_CheckUserInterrupt();
+  *vi = in->vi ? in->vi + at : NULL;
+  *vd = in->vd ? in->vd + at : NULL;
+  if (resident) return n;
+  *vi = in->buf;
+  return aa_int_region(in->v, at, n, in->buf);
+}
+
+static inline double aa_num_value(const int * vi, const double * vd, R_xlen_t i) {
+  if (vi) return vi[i] == NA_INTEGER ? NA_REAL : (double)vi[i];
+  return vd[i];
+}
+
+static void aa_set_build(aa_set * s, SEXP v) {
+  memset(s, 0, sizeof *s);
+  aa_num_input in;
+  aa_num_open(&in, v);
+
   R_xlen_t npresent = 0;
   bool all_int = true;
   double mn = R_PosInf, mx = R_NegInf;
-  for (R_xlen_t i = 0; i < n; ++i) {
-    double e;
-    if (vi) {
-      if (vi[i] == NA_INTEGER) {
-        s->na = 1;
-        continue;
-      }
-      e = vi[i];
-    } else {
-      e = vd[i];
+  for (R_xlen_t at = 0, got; at < in.n; at += got) {
+    const int * vi;
+    const double * vd;
+    got = aa_num_region(&in, at, &vi, &vd);
+    for (R_xlen_t i = 0; i < got; ++i) {
+      const double e = aa_num_value(vi, vd, i);
       if (ISNAN(e)) {
-        if (aa_isNA(e)) {
-          s->na = 1;
-        } else {
-          s->nan = 1;
-        }
+        *aa_missing(s, e) = 1;
         continue;
       }
-      if (all_int && !(e >= -INT_MAX && e <= INT_MAX && e == (double)(int)e)) {
+      if (vd && all_int && !(e >= -INT_MAX && e <= INT_MAX && e == (double)(int)e)) {
         all_int = false;
       }
+      if (npresent == 0) s->first = e;
+      ++npresent;
+      if (e < mn) mn = e;
+      if (e > mx) mx = e;
     }
-    if (npresent == 0) {
-      s->first = e;
-    }
-    ++npresent;
-    if (e < mn) mn = e;
-    if (e > mx) mx = e;
   }
 
   if (npresent == 0) {
-    // only missing members: nothing is in range
     s->direct = true;
     s->lo_d = 1;
     s->hi_d = 0;
@@ -216,36 +242,37 @@ static void aa_set_build(aa_set * s, SEXP v, bool dbl) {
     s->span = (uint64_t)(mx - mn + 1);
     s->lo_d = mn;
     s->hi_d = mx;
-    s->state = (unsigned char *)R_alloc(s->span, sizeof(unsigned char));
-    memset(s->state, 0, s->span);
-    for (R_xlen_t i = 0; i < n; ++i) {
-      int e;
-      if (vi) {
-        if (vi[i] == NA_INTEGER) continue;
-        e = vi[i];
-      } else {
-        if (ISNAN(vd[i])) continue;
-        e = (int)vd[i];
-      }
-      unsigned char * p = s->state + ((uint32_t)e - (uint32_t)s->lo);
-      if (*p == 0) {
-        *p = 1;
-        s->n_present++;
-      }
+    if (s->span > SIZE_MAX || s->span > R_XLEN_T_MAX) {
+      error("Numeric membership workspace is too large.");
     }
-    s->contiguous = (uint64_t)s->n_present == s->span;
+    s->state = (unsigned char *)R_alloc((size_t)s->span, sizeof(*s->state));
+    memset(s->state, 0, (size_t)s->span);
   } else {
     aa_hinit(s, 6);
-    for (R_xlen_t i = 0; i < n; ++i) {
-      if (vi) {
-        if (vi[i] == NA_INTEGER) continue;
-        aa_hadd(s, dbl ? aa_dkey((double)vi[i]) : aa_ikey(vi[i]));
+  }
+  if (npresent) {
+    for (R_xlen_t at = 0, got; at < in.n; at += got) {
+      const int * vi;
+      const double * vd;
+      got = aa_num_region(&in, at, &vi, &vd);
+      if (s->direct) {
+        for (R_xlen_t i = 0; i < got; ++i) {
+          const double e = aa_num_value(vi, vd, i);
+          if (!ISNAN(e)) {
+            unsigned char * p = s->state + ((uint32_t)(int)e - (uint32_t)s->lo);
+            s->n_present += !*p;
+            *p = 1;
+          }
+        }
       } else {
-        if (ISNAN(vd[i])) continue;
-        aa_hadd(s, aa_dkey(vd[i]));
+        for (R_xlen_t i = 0; i < got; ++i) {
+          const double e = aa_num_value(vi, vd, i);
+          if (!ISNAN(e)) aa_hadd(s, aa_dkey(e));
+        }
       }
     }
   }
+  s->contiguous = s->n_present != 0 && (uint64_t)s->n_present == s->span;
   s->all_int = all_int;
   s->need = s->n_present + s->na + s->nan;
 }
@@ -254,15 +281,6 @@ static void aa_set_build(aa_set * s, SEXP v, bool dbl) {
 // and the count: read states atomically, and claim a member (1 -> 2) with an
 // atomic exchange so that each is counted once. A member is claimed at most
 // once per call, so the atomics cost nothing on the common path.
-static inline unsigned char aa_load(const unsigned char * p) {
-  unsigned char v;
-#ifdef _OPENMP
-#pragma omp atomic read
-#endif
-  v = *p;
-  return v;
-}
-
 static inline void aa_claim(aa_set * s, unsigned char * p) {
   unsigned char old;
 #ifdef _OPENMP
@@ -293,7 +311,6 @@ typedef struct {
   aa_set * s;
   const int * xi;      // the vector scanned: integer (or logical) ...
   const double * xd;   // ... or double
-  bool seen;           // seen-tracking scan (else membership scan)
   bool want;           // membership scan: hit on a member (any) or a non-member (all)
 } aa_in_ctx;
 
@@ -332,10 +349,7 @@ typedef struct {
     if (s->direct) {                                                   \
       SCAN(look_i_direct, x)                                           \
     }                                                                  \
-    if (s->dbl) {                                                      \
-      SCAN(look_i_hash_d, x)                                           \
-    }                                                                  \
-    SCAN(look_i_hash_i, x)                                             \
+    SCAN(look_i_hash_d, x)                                           \
   }                                                                    \
   const double * x = c->xd;                                            \
   if (s->direct) {                                                     \
@@ -360,62 +374,71 @@ static inline bool aa_in_supported(SEXP x) {
   return (TYPEOF(x) == REALSXP || aa_int_like(x)) && !isObject(x);
 }
 
-SEXP any_all_in(SEXP x, SEXP table, bool all, int nThread) {
-  if (!aa_in_supported(x) || !aa_in_supported(table)) {
-    return R_NilValue;
+static int aa_numeric_scan(SEXP x, aa_set * s, bool seen, bool want, int nThread) {
+  aa_num_input in;
+  aa_num_open(&in, x);
+  const aa_scan_fn scan = seen ? aa_scan_seen : aa_scan_member;
+  const bool resident = in.vi || in.vd;
+  aa_in_ctx c = {.s = s, .want = want};
+  for (R_xlen_t at = 0, got; at < in.n; at += got) {
+    got = aa_num_region(&in, at, &c.xi, &c.xd);
+    const int flags = aa_drive(scan, &c, got, resident ? nThread : 1);
+    if (flags & AA_HIT) return flags;
   }
+  return 0;
+}
+
+static bool aa_numeric_relation(SEXP x, SEXP table, bool all, int nThread) {
   const R_xlen_t nx = xlength(x), nt = xlength(table);
   if (nx == 0) {
-    return ScalarLogical(all ? TRUE : FALSE);
+    return all;
   }
   if (nt == 0) {
-    return ScalarLogical(FALSE);
+    return false;
   }
-  const bool dbl = TYPEOF(x) == REALSXP || TYPEOF(table) == REALSXP;
   const bool seen = all && nx < nt;
   const bool set_from_x = all ? seen : nx <= nt;
   SEXP sv = set_from_x ? x : table;
   SEXP scanned = set_from_x ? table : x;
 
   aa_set s;
-  aa_set_build(&s, sv, dbl);
+  aa_set_build(&s, sv);
 
   if (seen) {
     if (aa_int_like(scanned) && (s.nan || !s.all_int)) {
-      return ScalarLogical(FALSE); // x has a value no integer can match
+      return false; // x has a value no integer can match
     }
-    aa_in_ctx c = {&s, NULL, NULL, true, false};
-    if (aa_int_like(scanned)) {
-      c.xi = aa_ints(scanned);
-    } else {
-      c.xd = REAL(scanned);
-    }
-    const int flags = aa_drive(aa_scan_seen, &c, nt, nThread);
-    return ScalarLogical((flags & AA_HIT) ? TRUE : FALSE);
+    const int flags = aa_numeric_scan(scanned, &s, true, false, nThread);
+    return (flags & AA_HIT) != 0;
   }
 
   // Membership scan: any() hits on a member, all() on a non-member. When the
   // members are a run of integers or a single value, membership is a range
   // or equality test, which the vectorised comparison kernel does; it flags
   // missing elements as NA, which here are simply not members.
-  const R_xlen_t n = xlength(scanned);
   int flags;
-  if (aa_int_like(scanned) && s.direct && s.contiguous && !s.na) {
+  if (aa_int_like(scanned) && s.direct && s.contiguous && !s.na && aa_int_ptr(scanned)) {
     const int b = (int)((int64_t)s.lo + (int64_t)s.span - 1);
     flags = aa_scalar_flags(scanned, all ? OP_WB : OP_BW, s.lo, b, 0, 0, nThread);
   } else if (TYPEOF(scanned) == REALSXP && s.n_present == 1 && !s.na && !s.nan) {
     flags = aa_scalar_flags(scanned, all ? OP_NE : OP_EQ, 0, 0, s.first, 0, nThread);
   } else {
-    aa_in_ctx c = {&s, NULL, NULL, false, !all};
-    if (aa_int_like(scanned)) {
-      c.xi = aa_ints(scanned);
-    } else {
-      c.xd = REAL(scanned);
-    }
-    flags = aa_drive(aa_scan_member, &c, n, nThread);
+    flags = aa_numeric_scan(scanned, &s, false, !all, nThread);
   }
   if (all) {
-    return ScalarLogical((flags & (AA_HIT | AA_NA)) ? FALSE : TRUE);
+    return !(flags & (AA_HIT | AA_NA));
   }
-  return ScalarLogical((flags & AA_HIT) ? TRUE : FALSE);
+  return (flags & AA_HIT) != 0;
+}
+
+SEXP any_all_in(SEXP x, SEXP table, bool all, bool negate, int nThread) {
+  if (!aa_in_supported(x) || !aa_in_supported(table)) {
+    return R_NilValue;
+  }
+  // any(!member) == !all(member), and vice versa.
+  const bool inclusion = all != negate;
+  const bool ans = aa_int_like(x) && aa_int_like(table) ?
+    aa_integer_relation(x, table, inclusion, nThread) :
+    aa_numeric_relation(x, table, inclusion, nThread);
+  return ScalarLogical(ans != negate);
 }

@@ -502,14 +502,8 @@ SEXP Canys(SEXP sexpr, SEXP env, SEXP All, SEXP NaRm, SEXP nthreads) {
   SEXP ans;
   switch (op) {
   case OP_IN:
-    ans = any_all_in(x, y, all, nThread);
-    break;
   case OP_NI:
-    // any(x %notin% t) == !all(x %in% t); all(x %notin% t) == !any(x %in% t)
-    ans = any_all_in(x, y, !all, nThread);
-    if (!isNull(ans)) {
-      ans = ScalarLogical(!LOGICAL(ans)[0]);
-    }
+    ans = any_all_in(x, y, all, op == OP_NI, nThread);
     break;
   case OP_BW:
     ans = any_all_between(x, y, all, na_rm, nThread);

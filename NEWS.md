@@ -2,6 +2,12 @@
 
 ### New features
 
+- Integer set relations, row counts and first positions, missing keys and
+  per-key counts, grouped coverage and equality, and index validation now
+  have direct functions. `setcheck()` combines the outside count, first
+  outside position and missing keys in one scan. `setrange()` describes an
+  inclusive integer range in constant space. Integer `%in%` and `%notin%`
+  inside `anys()` and `alls()` share the new membership scans.
 - `anys(x <op> y)` and `alls(x <op> y)` are `any(x <op> y)` and
   `all(x <op> y)` without allocating the logical vector, for the six
   comparison operators, `%in%`, `%notin%`, and data.table's `%between%`.

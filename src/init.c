@@ -59,12 +59,14 @@ extern SEXP Cdivisible2(SEXP, SEXP, SEXP);
 extern SEXP CEmptiestQuarter(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern SEXP Cevery_int32(SEXP, SEXP);
 extern SEXP CextractMandatory(SEXP, SEXP, SEXP);
+extern SEXP Cfirst_duplicate_or_invalid(SEXP, SEXP);
 extern SEXP CfirstNonNegativeRadix(SEXP, SEXP, SEXP, SEXP);
 extern SEXP Cforce_as_integer(SEXP, SEXP);
 extern SEXP Chas_openmp(SEXP);
 extern SEXP CImplies(SEXP, SEXP, SEXP, SEXP);
 extern SEXP Cis_altrep(SEXP);
 extern SEXP Cis_constant(SEXP, SEXP);
+extern SEXP Cis_permutation(SEXP);
 extern SEXP Cis_safe2int(SEXP);
 extern SEXP Cis_seq(SEXP);
 extern SEXP Cis_sorted(SEXP, SEXP);
@@ -90,9 +92,19 @@ extern SEXP CpminC_in_place(SEXP, SEXP, SEXP, SEXP);
 extern SEXP CPrintChars(SEXP);
 extern SEXP Crange(SEXP);
 extern SEXP Craw2lgl(SEXP, SEXP);
+extern SEXP Crow_id_by_pattern(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
+extern SEXP Cset_by(SEXP, SEXP, SEXP, SEXP);
+extern SEXP Csetcheck(SEXP, SEXP, SEXP);
+extern SEXP Csetcounts(SEXP, SEXP);
+extern SEXP Csetcovers(SEXP, SEXP);
+extern SEXP Csetdisjoint(SEXP, SEXP);
+extern SEXP Csetequal_int(SEXP, SEXP);
+extern SEXP Csetoverlaps(SEXP, SEXP);
+extern SEXP Csetrange(SEXP, SEXP);
+extern SEXP Csetrows(SEXP, SEXP, SEXP, SEXP);
+extern SEXP Csetsubset(SEXP, SEXP);
 extern SEXP CSquish(SEXP, SEXP);
 extern SEXP CStringEqual(SEXP, SEXP);
-extern SEXP Crow_id_by_pattern(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 extern SEXP Csum_isna(SEXP, SEXP);
 extern SEXP Csum_raw(SEXP, SEXP);
 extern SEXP Csummary3(SEXP, SEXP, SEXP, SEXP, SEXP);
@@ -176,12 +188,14 @@ static const R_CallMethodDef CallEntries[] = {
     {"CEmptiestQuarter",              (DL_FUNC) &CEmptiestQuarter,               6},
     {"Cevery_int32",                  (DL_FUNC) &Cevery_int32,                   2},
     {"CextractMandatory",             (DL_FUNC) &CextractMandatory,              3},
+    {"Cfirst_duplicate_or_invalid",   (DL_FUNC) &Cfirst_duplicate_or_invalid,    2},
     {"CfirstNonNegativeRadix",        (DL_FUNC) &CfirstNonNegativeRadix,         4},
     {"Cforce_as_integer",             (DL_FUNC) &Cforce_as_integer,              2},
     {"Chas_openmp",                   (DL_FUNC) &Chas_openmp,                    1},
     {"CImplies",                      (DL_FUNC) &CImplies,                       4},
     {"Cis_altrep",                    (DL_FUNC) &Cis_altrep,                     1},
     {"Cis_constant",                  (DL_FUNC) &Cis_constant,                   2},
+    {"Cis_permutation",               (DL_FUNC) &Cis_permutation,                1},
     {"Cis_safe2int",                  (DL_FUNC) &Cis_safe2int,                   1},
     {"Cis_seq",                       (DL_FUNC) &Cis_seq,                        1},
     {"Cis_sorted",                    (DL_FUNC) &Cis_sorted,                     2},
@@ -207,9 +221,19 @@ static const R_CallMethodDef CallEntries[] = {
     {"CPrintChars",                   (DL_FUNC) &CPrintChars,                    1},
     {"Crange",                        (DL_FUNC) &Crange,                         1},
     {"Craw2lgl",                      (DL_FUNC) &Craw2lgl,                       2},
+    {"Crow_id_by_pattern",            (DL_FUNC) &Crow_id_by_pattern,             6},
+    {"Cset_by",                       (DL_FUNC) &Cset_by,                        4},
+    {"Csetcheck",                     (DL_FUNC) &Csetcheck,                      3},
+    {"Csetcounts",                    (DL_FUNC) &Csetcounts,                     2},
+    {"Csetcovers",                    (DL_FUNC) &Csetcovers,                     2},
+    {"Csetdisjoint",                  (DL_FUNC) &Csetdisjoint,                   2},
+    {"Csetequal_int",                 (DL_FUNC) &Csetequal_int,                  2},
+    {"Csetoverlaps",                  (DL_FUNC) &Csetoverlaps,                   2},
+    {"Csetrange",                     (DL_FUNC) &Csetrange,                      2},
+    {"Csetrows",                      (DL_FUNC) &Csetrows,                       4},
+    {"Csetsubset",                    (DL_FUNC) &Csetsubset,                     2},
     {"CSquish",                       (DL_FUNC) &CSquish,                        2},
     {"CStringEqual",                  (DL_FUNC) &CStringEqual,                   2},
-    {"Crow_id_by_pattern",            (DL_FUNC) &Crow_id_by_pattern,             6},
     {"Csum_isna",                     (DL_FUNC) &Csum_isna,                      2},
     {"Csum_raw",                      (DL_FUNC) &Csum_raw,                       2},
     {"Csummary3",                     (DL_FUNC) &Csummary3,                      5},
